@@ -21,4 +21,3 @@ and violations of hard product requirements are fixed immediately.
 - [ ] Review `LiveStageCard` header pills ("Ready when you are" + "On-device") on very narrow screens; they may crowd below ~320 dp.
 - [ ] `VideoCaptionsViewModel.readVideoInfo()` falls back to `hasAudio = true` when metadata extraction fails; preview may show a black frame for unsupported codecs — surface a friendly error during the transcription phase.
 - [ ] Declare direct dependencies for APIs currently satisfied transitively at compile scope (e.g., `androidx.annotation` opt-in marker, `kotlinx-coroutines-core`) during dependency hardening.
-- [ ] Static API review was done against the pinned artifact sources (Compose 1.10.0 / Material3 1.4.0, Media3 1.8.0, Activity 1.11.0, Lifecycle 2.9.4, Navigation 2.9.6); confirm with the first successful CI build.
