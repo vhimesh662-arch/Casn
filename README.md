@@ -47,4 +47,4 @@ The debug APK is written to `app/build/outputs/apk/debug/`.
 ## Fonts and licenses
 
 Manrope is bundled under the SIL Open Font License 1.1
-(`core/designsystem/src/main/res/font/OFL.txt`).
+(`core/designsystem/src/main/assets/licenses/OFL-Manrope.txt`).
