@@ -3,6 +3,7 @@ package com.captionstudio.feature.video
 import android.app.Application
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,7 +12,6 @@ import com.captionstudio.core.model.SpeechEngineType
 import com.captionstudio.core.model.VideoAssetInfo
 import com.captionstudio.data.models.DeviceProfile
 import com.captionstudio.data.models.DeviceProfiler
-import com.captionstudio.data.models.EngineAdvisor
 import com.captionstudio.data.models.ModelRepository
 import com.captionstudio.data.models.ModelStatus
 import com.captionstudio.data.models.SpeechModelCatalog
@@ -19,6 +19,9 @@ import com.captionstudio.speech.api.SystemSpeechSupport
 import com.captionstudio.speech.api.VideoCaptionController
 import com.captionstudio.speech.api.VideoCaptionPhase
 import com.captionstudio.speech.api.VideoCaptionState
+import com.captionstudio.speech.api.VideoExportState
+import com.captionstudio.speech.api.VideoStageId
+import com.captionstudio.speech.api.VideoStageStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,12 +38,12 @@ private data class VideoPickState(
     val video: VideoAssetInfo? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val setupErrorMessage: String? = null,
 )
 
 private data class VideoSetupSnapshot(
     val pick: VideoPickState,
     val language: CaptionLanguage,
-    val engine: SpeechEngineType,
     val deviceProfile: DeviceProfile,
     val states: Map<String, ModelStatus>,
 )
@@ -49,35 +52,26 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
 
     private val appContext = application.applicationContext
     private val repository = ModelRepository.getInstance(appContext)
-    private val builtInVoiceAvailable = SystemSpeechSupport.isBuiltInAvailable(appContext)
+    private val builtInVoiceAvailableForVideo =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            SystemSpeechSupport.isBuiltInAvailable(appContext)
 
     private val initialProfile = DeviceProfiler.read(appContext)
     private val profile = MutableStateFlow(initialProfile)
     private val selectedLanguage = MutableStateFlow(
         CaptionLanguage.defaultForLocale(Locale.getDefault().language),
     )
-    private val selectedEngine = MutableStateFlow(
-        EngineAdvisor.initialSelection(
-            profile = initialProfile,
-            isLive = false,
-            builtInVoiceAvailable = builtInVoiceAvailable,
-            language = selectedLanguage.value,
-            states = repository.states.value,
-        ),
-    )
     private val pickState = MutableStateFlow(VideoPickState())
 
     private val setupFlow: Flow<VideoSetupSnapshot> = combine(
         pickState,
         selectedLanguage,
-        selectedEngine,
         profile,
         repository.states,
-    ) { pick, language, engine, deviceProfile, states ->
+    ) { pick, language, deviceProfile, states ->
         VideoSetupSnapshot(
             pick = pick,
             language = language,
-            engine = engine,
             deviceProfile = deviceProfile,
             states = states,
         )
@@ -95,7 +89,6 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
             setup = VideoSetupSnapshot(
                 pick = pickState.value,
                 language = selectedLanguage.value,
-                engine = selectedEngine.value,
                 deviceProfile = profile.value,
                 states = repository.states.value,
             ),
@@ -104,37 +97,22 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
     )
 
     fun onRefresh() {
-        val newProfile = DeviceProfiler.read(appContext)
-        profile.value = newProfile
+        profile.value = DeviceProfiler.read(appContext)
         repository.refresh()
-        val advice = EngineAdvisor.choices(
-            profile = newProfile,
-            isLive = false,
-            builtInVoiceAvailable = builtInVoiceAvailable,
-            language = selectedLanguage.value,
-            states = repository.states.value,
-        )
-        val current = selectedEngine.value
-        if (advice.none { it.engine == current && it.selectable }) {
-            selectedEngine.value = EngineAdvisor.initialSelection(
-                profile = newProfile,
-                isLive = false,
-                builtInVoiceAvailable = builtInVoiceAvailable,
-                language = selectedLanguage.value,
-                states = repository.states.value,
-            )
-        }
     }
 
     fun onVideoPicked(uri: Uri?) {
         if (uri == null) return
 
-        if (VideoCaptionController.state.value.phase == VideoCaptionPhase.PROCESSING) {
+        val captionState = VideoCaptionController.state.value
+        if (captionState.phase == VideoCaptionPhase.PROCESSING) {
             VideoCaptionController.cancel(appContext)
         }
-        VideoCaptionController.dismissResult()
+        VideoCaptionController.dismissResult(appContext)
 
-        pickState.update { it.copy(isLoading = true, errorMessage = null) }
+        pickState.update {
+            it.copy(isLoading = true, errorMessage = null, setupErrorMessage = null)
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { readVideoInfo(uri) }
@@ -167,51 +145,44 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
         selectedLanguage.value = language
     }
 
-    fun onEngineSelected(engine: SpeechEngineType) {
-        if (VideoCaptionController.state.value.phase == VideoCaptionPhase.PROCESSING) return
-        val advice = EngineAdvisor.choices(
-            profile = profile.value,
-            isLive = false,
-            builtInVoiceAvailable = builtInVoiceAvailable,
-            language = selectedLanguage.value,
-            states = repository.states.value,
-        ).firstOrNull { it.engine == engine } ?: return
-        if (!advice.selectable) return
-        selectedEngine.value = engine
+    fun onDownloadPack(modelId: String) {
+        repository.download(modelId)
     }
 
-    fun onDownloadPack() {
-        val spec = SpeechModelCatalog.modelFor(
-            engine = selectedEngine.value,
-            language = selectedLanguage.value,
-        ) ?: return
-        repository.download(spec.id)
-    }
-
-    fun onCancelDownload() {
-        val spec = SpeechModelCatalog.modelFor(
-            engine = selectedEngine.value,
-            language = selectedLanguage.value,
-        ) ?: return
-        repository.cancelDownload(spec.id)
+    fun onCancelDownload(modelId: String) {
+        repository.cancelDownload(modelId)
     }
 
     fun onGenerateRequested() {
         val state = uiState.value
         if (!state.canGenerate) return
         val video = state.selectedVideo ?: return
-        val engine = state.selectedEngine ?: return
-        val option = state.selectedOption ?: return
-        val modelPath = option.modelSpec?.let { spec -> repository.installedPath(spec.id) }
-        if (option.modelSpec != null && modelPath.isNullOrBlank()) return
+        val whisperSpec = SpeechModelCatalog.whisperModel()
+        val voskSpec = SpeechModelCatalog.modelFor(
+            engine = SpeechEngineType.VOSK,
+            language = state.selectedLanguage,
+        ) ?: return
+        val whisperPath = repository.installedPath(whisperSpec.id)
+        val voskPath = repository.installedPath(voskSpec.id)
+        if (whisperPath.isNullOrBlank() || voskPath.isNullOrBlank()) {
+            repository.refresh()
+            pickState.update {
+                it.copy(
+                    setupErrorMessage =
+                        "The language packs aren't ready. Download them again and try.",
+                )
+            }
+            return
+        }
+        pickState.update { it.copy(setupErrorMessage = null) }
 
         VideoCaptionController.start(
             context = appContext,
             videoUri = Uri.parse(video.uri),
             displayName = video.displayName,
-            engine = engine,
             language = state.selectedLanguage,
-            modelPath = modelPath,
+            whisperModelPath = whisperPath,
+            voskModelPath = voskPath,
         )
     }
 
@@ -227,51 +198,92 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
         pickState.update { it.copy(errorMessage = null) }
     }
 
+    fun onDismissSetupError() {
+        pickState.update { it.copy(setupErrorMessage = null) }
+    }
+
+    fun onCancelExport() {
+        VideoCaptionController.cancelExport(appContext)
+    }
+
+    fun onRetryExport() {
+        VideoCaptionController.retryExport(appContext)
+    }
+
     fun onDismissResult() {
-        VideoCaptionController.dismissResult()
+        VideoCaptionController.dismissResult(appContext)
     }
 
     private fun buildUiState(
         setup: VideoSetupSnapshot,
         captionState: VideoCaptionState,
     ): VideoCaptionsUiState {
-        val adviceList = EngineAdvisor.choices(
-            profile = setup.deviceProfile,
-            isLive = false,
-            builtInVoiceAvailable = builtInVoiceAvailable,
+        val whisperSpec = SpeechModelCatalog.whisperModel()
+        val voskSpec = SpeechModelCatalog.modelFor(
+            engine = SpeechEngineType.VOSK,
             language = setup.language,
-            states = setup.states,
         )
-        val options = adviceList.map { advice ->
-            val spec = advice.modelSpec
-            VideoEngineOptionUi(
-                engine = advice.engine,
-                recommended = advice.recommended,
-                selectable = advice.selectable,
-                selected = advice.engine == setup.engine,
-                warning = advice.warning,
-                modelSpec = spec,
-                modelStatus = if (spec == null) {
-                    null
-                } else {
-                    setup.states[spec.id] ?: ModelStatus.NotInstalled
-                },
+        val requiredPacks = buildList {
+            add(
+                RequiredPackUi(
+                    roleName = "Studio Accuracy",
+                    spec = whisperSpec,
+                    status = setup.states[whisperSpec.id] ?: ModelStatus.NotInstalled,
+                ),
+            )
+            if (voskSpec != null) {
+                add(
+                    RequiredPackUi(
+                        roleName = "Lite Offline (${setup.language.displayName})",
+                        spec = voskSpec,
+                        status = setup.states[voskSpec.id] ?: ModelStatus.NotInstalled,
+                    ),
+                )
+            }
+        }
+
+        val stageStates = captionState.stages.associateBy { it.id }
+        val stages = VideoStageId.entries.map { id ->
+            val stage = stageStates[id]
+            VideoStageUi(
+                id = id,
+                title = id.displayName,
+                description = stageDescription(id),
+                status = stage?.status ?: VideoStageStatus.PENDING,
+                progressPercent = stage?.progressPercent ?: 0,
+                message = stage?.message,
             )
         }
+
+        val profile = setup.deviceProfile
+        val lowRam = profile.totalRamBytes in 1L until SIX_GIB
+
         return VideoCaptionsUiState(
             selectedVideo = setup.pick.video,
             selectedLanguage = setup.language,
-            selectedEngine = setup.engine,
-            engineOptions = options,
+            requiredPacks = requiredPacks,
             isLoadingVideo = setup.pick.isLoading,
             videoErrorMessage = setup.pick.errorMessage,
-            warmNotice = if (setup.deviceProfile.isOverheating) {
-                "Your phone is warm. Let it cool before generating captions."
+            setupErrorMessage = setup.pick.setupErrorMessage,
+            warmNotice = if (profile.isOverheating) {
+                "Your phone is warm. Studio Accuracy will be skipped to help it cool down; the other steps will still make your captions."
             } else {
                 null
             },
+            lowRamNotice = if (lowRam) {
+                "This phone has less memory, so Studio Accuracy may take longer or struggle on long videos."
+            } else {
+                null
+            },
+            phoneVoiceNotice = if (builtInVoiceAvailableForVideo) {
+                null
+            } else {
+                "Phone Voice isn't available for videos on this phone. The other steps will still make your captions."
+            },
             isProcessing = captionState.phase == VideoCaptionPhase.PROCESSING,
+            cancelling = captionState.cancelling,
             progressPercent = captionState.progressPercent.coerceIn(0, 100),
+            stages = stages,
             processingErrorMessage = if (captionState.phase == VideoCaptionPhase.FAILED) {
                 captionState.errorMessage
                     ?: "Something went wrong while making captions. Please try again."
@@ -283,7 +295,21 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
             } else {
                 null
             },
+            export = if (captionState.phase == VideoCaptionPhase.DONE) {
+                captionState.export
+            } else {
+                VideoExportState()
+            },
         )
+    }
+
+    private fun stageDescription(id: VideoStageId): String = when (id) {
+        VideoStageId.PHONE_VOICE -> "Quick pass with your phone's built-in voice."
+        VideoStageId.STUDIO_ACCURACY -> "More accurate pass for tricky words."
+        VideoStageId.LITE_OFFLINE -> "Fast offline pass to double-check the words."
+        VideoStageId.TRANSCRIPT_COMPARISON -> "Compare the results and agree on the best words."
+        VideoStageId.FINAL_CAPTIONS -> "Tidy the captions and mark anything uncertain."
+        VideoStageId.VIDEO_EXPORT -> "Save captions into a new copy of your video."
     }
 
     private fun readVideoInfo(uri: Uri): VideoAssetInfo {
@@ -353,5 +379,9 @@ class VideoCaptionsViewModel(application: Application) : AndroidViewModel(applic
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    companion object {
+        private const val SIX_GIB = 6L * 1024L * 1024L * 1024L
     }
 }

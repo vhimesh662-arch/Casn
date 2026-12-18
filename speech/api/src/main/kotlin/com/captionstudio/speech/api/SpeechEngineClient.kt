@@ -13,6 +13,7 @@ import android.os.Messenger
 import android.os.RemoteException
 import com.captionstudio.core.model.CaptionLanguage
 import com.captionstudio.core.model.SpeechEngineType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -22,7 +23,9 @@ import kotlin.coroutines.resume
 
 /**
  * Binds to the isolated speech host process and runs a single active session.
- * Engine memory lives in the host process and is released on session end.
+ * Engine memory lives in the host process and is released on session end. A
+ * cancelled session stays active until the host confirms its engine has been
+ * released, so two engines never sit in memory at the same time.
  */
 class SpeechEngineClient private constructor(context: Context) {
 
@@ -84,10 +87,15 @@ class SpeechEngineClient private constructor(context: Context) {
 
     private fun notifyHostLost() {
         val session = activeSession ?: return
-        activeSession = null
-        val listener = session.listener
+        dropSession(session, "The caption engine stopped unexpectedly. Please try again.")
+    }
+
+    private fun dropSession(session: SpeechSession, message: String) {
+        if (activeSession === session) activeSession = null
+        session.released.complete(Unit)
+        val listener = if (session.cancelRequested) null else session.listener
         session.listener = null
-        listener?.onError("The caption engine stopped unexpectedly. Please try again.")
+        listener?.onError(message)
     }
 
     private suspend fun ensureBound(): Boolean {
@@ -129,6 +137,7 @@ class SpeechEngineClient private constructor(context: Context) {
         modelPath: String?,
         mode: String,
         listener: SpeechSessionListener,
+        audioPath: String? = null,
     ): SpeechSession? {
         if (!ensureBound()) {
             listener.onError("Caption engine isn't available right now. Please try again.")
@@ -156,6 +165,9 @@ class SpeechEngineClient private constructor(context: Context) {
                 putString(SpeechProtocol.KEY_LANGUAGE, language.code)
                 putString(SpeechProtocol.KEY_MODEL_PATH, modelPath)
                 putString(SpeechProtocol.KEY_MODE, mode)
+                if (!audioPath.isNullOrBlank()) {
+                    putString(SpeechProtocol.KEY_AUDIO_PATH, audioPath)
+                }
             }
             val message = Message.obtain(null, SpeechProtocol.MSG_START_SESSION).apply {
                 this.data = data
@@ -165,6 +177,7 @@ class SpeechEngineClient private constructor(context: Context) {
                 messenger.send(message)
             } catch (_: RemoteException) {
                 activeSession = null
+                session.released.complete(Unit)
                 listener.onError("Caption engine isn't available right now. Please try again.")
                 return@withContext null
             }
@@ -201,10 +214,59 @@ class SpeechEngineClient private constructor(context: Context) {
     internal fun cancel(session: SpeechSession) {
         mainHandler.post {
             if (activeSession === session) {
+                session.cancelRequested = true
+                session.listener = null
+                sendCancelOnMain(session)
+            }
+        }
+    }
+
+    internal suspend fun cancelAndAwaitRelease(session: SpeechSession): Boolean {
+        val started = withContext(Dispatchers.Main.immediate) {
+            if (activeSession === session) {
+                session.cancelRequested = true
+                session.listener = null
+                sendCancelOnMain(session)
+                true
+            } else {
+                false
+            }
+        }
+        if (!started) return true
+
+        val released = withTimeoutOrNull(RELEASE_TIMEOUT_MS) {
+            session.released.await()
+            true
+        } ?: false
+
+        withContext(Dispatchers.Main.immediate) {
+            if (activeSession === session && (released || session.released.isCompleted)) {
                 activeSession = null
                 session.listener = null
-                sendToHost(SpeechProtocol.MSG_CANCEL_SESSION, session)
             }
+        }
+        return released || session.released.isCompleted
+    }
+
+    private fun sendCancelOnMain(session: SpeechSession) {
+        if (session.cancelSent) return
+        session.cancelSent = true
+        val messenger = hostMessenger
+        if (messenger == null) {
+            dropSession(session, "The caption engine stopped unexpectedly. Please try again.")
+            return
+        }
+        val data = Bundle().apply {
+            putInt(SpeechProtocol.KEY_SESSION_ID, session.sessionId)
+        }
+        val message = Message.obtain(null, SpeechProtocol.MSG_CANCEL_SESSION).apply {
+            this.data = data
+            replyTo = incomingMessenger
+        }
+        try {
+            messenger.send(message)
+        } catch (_: RemoteException) {
+            dropSession(session, "The caption engine stopped unexpectedly. Please try again.")
         }
     }
 
@@ -213,12 +275,17 @@ class SpeechEngineClient private constructor(context: Context) {
         val data = message.data ?: return
         val sessionId = data.getInt(SpeechProtocol.KEY_SESSION_ID)
         val session = activeSession?.takeIf { it.sessionId == sessionId } ?: return
-        val listener = session.listener ?: return
+        val event = data.getString(SpeechProtocol.KEY_EVENT) ?: return
+        val listener = if (session.cancelRequested) null else session.listener
 
-        when (data.getString(SpeechProtocol.KEY_EVENT)) {
-            SpeechProtocol.EVENT_STARTED -> listener.onStarted()
-            SpeechProtocol.EVENT_PARTIAL -> listener.onPartial(data.getString(SpeechProtocol.KEY_TEXT).orEmpty())
-            SpeechProtocol.EVENT_PROGRESS -> listener.onProgress(data.getInt(SpeechProtocol.KEY_PROGRESS, 0))
+        when (event) {
+            SpeechProtocol.EVENT_STARTED -> listener?.onStarted()
+            SpeechProtocol.EVENT_PARTIAL -> listener?.onPartial(
+                data.getString(SpeechProtocol.KEY_TEXT).orEmpty(),
+            )
+            SpeechProtocol.EVENT_PROGRESS -> listener?.onProgress(
+                data.getInt(SpeechProtocol.KEY_PROGRESS, 0),
+            )
             SpeechProtocol.EVENT_FINAL -> {
                 val result = FinalSpeechResult(
                     text = data.getString(SpeechProtocol.KEY_TEXT).orEmpty(),
@@ -237,21 +304,36 @@ class SpeechEngineClient private constructor(context: Context) {
                         null
                     },
                 )
-                listener.onFinal(result)
+                listener?.onFinal(result)
+            }
+
+            SpeechProtocol.EVENT_RELEASED -> {
+                session.released.complete(Unit)
             }
 
             SpeechProtocol.EVENT_DONE -> {
-                activeSession = null
+                session.released.complete(Unit)
+                if (activeSession === session) activeSession = null
                 session.listener = null
-                listener.onDone()
+                listener?.onDone()
             }
 
             SpeechProtocol.EVENT_ERROR -> {
-                activeSession = null
+                session.released.complete(Unit)
+                if (activeSession === session) activeSession = null
                 session.listener = null
                 val messageText = data.getString(SpeechProtocol.KEY_MESSAGE)
                     ?: "Something went wrong while creating captions. Please try again."
-                listener.onError(messageText)
+                listener?.onError(messageText)
+            }
+
+            SpeechProtocol.EVENT_SKIPPED -> {
+                session.released.complete(Unit)
+                if (activeSession === session) activeSession = null
+                session.listener = null
+                val messageText = data.getString(SpeechProtocol.KEY_MESSAGE)
+                    ?: "This caption option couldn't be used for this video."
+                listener?.onSkipped(messageText)
             }
         }
     }
@@ -266,6 +348,8 @@ class SpeechEngineClient private constructor(context: Context) {
     }
 
     companion object {
+        private const val RELEASE_TIMEOUT_MS = 60_000L
+
         @Volatile
         private var instance: SpeechEngineClient? = null
 
@@ -282,9 +366,15 @@ class SpeechSession internal constructor(
     val sessionId: Int,
     internal var listener: SpeechSessionListener?,
 ) {
+    internal val released = CompletableDeferred<Unit>()
+    internal var cancelRequested = false
+    internal var cancelSent = false
+
     fun feed(pcm: ByteArray) = client.feed(this, pcm)
 
     fun finish() = client.finish(this)
 
     fun cancel() = client.cancel(this)
+
+    suspend fun cancelAndAwaitRelease(): Boolean = client.cancelAndAwaitRelease(this)
 }

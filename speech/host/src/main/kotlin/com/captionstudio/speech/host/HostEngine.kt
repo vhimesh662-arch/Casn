@@ -16,13 +16,21 @@ internal interface HostCallbacks {
     fun onProgress(percent: Int)
     fun onDone()
     fun onError(message: String)
+    fun onSkipped(message: String)
 }
 
 internal interface HostEngine {
     fun start()
     fun feed(pcm: ByteArray)
     fun finish()
-    fun cancel()
+
+    /**
+     * Releases every native, model, recognizer, file or microphone resource
+     * held by this engine and then invokes [onReleased] exactly once. Must be
+     * safe to call from the host handler thread at any point, including while
+     * a worker thread is still running.
+     */
+    fun release(onReleased: () -> Unit)
 }
 
 internal fun HostCallbacks.dispatchOn(

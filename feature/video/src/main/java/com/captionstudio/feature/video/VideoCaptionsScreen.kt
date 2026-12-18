@@ -5,12 +5,14 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +65,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.captionstudio.core.designsystem.components.CaptionTopBar
-import com.captionstudio.core.designsystem.components.EngineOption
-import com.captionstudio.core.designsystem.components.EngineOptionList
 import com.captionstudio.core.designsystem.components.InfoPill
 import com.captionstudio.core.designsystem.components.InlineAction
 import com.captionstudio.core.designsystem.components.PrimaryActionButton
@@ -76,15 +78,18 @@ import com.captionstudio.core.designsystem.theme.StudioSpacing
 import com.captionstudio.core.designsystem.theme.StudioTheme
 import com.captionstudio.core.model.CaptionDocument
 import com.captionstudio.core.model.CaptionLanguage
-import com.captionstudio.core.model.SpeechEngineType
 import com.captionstudio.core.model.formatDuration
 import com.captionstudio.core.model.formatFileSize
 import com.captionstudio.core.model.toSrt
 import com.captionstudio.data.models.DownloadPhase
 import com.captionstudio.data.models.ModelStatus
-import com.captionstudio.data.models.SpeechModelSpec
 import com.captionstudio.feature.video.components.VideoEmptyState
 import com.captionstudio.feature.video.components.VideoPreviewPlayer
+import com.captionstudio.speech.api.VideoExportState
+import com.captionstudio.speech.api.VideoExportStatus
+import com.captionstudio.speech.api.VideoStageStatus
+import java.io.File
+import kotlinx.coroutines.launch
 
 @Composable
 fun VideoCaptionsScreen(
@@ -94,7 +99,10 @@ fun VideoCaptionsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { viewModel.onRefresh() }
+
+    var savingCopy by remember { mutableStateOf(false) }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -107,12 +115,41 @@ fun VideoCaptionsScreen(
         )
     }
 
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val saveCopyLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("video/mp4"),
+    ) { targetUri ->
+        if (targetUri != null) {
+            val outputPath = uiState.export.outputPath
+            if (outputPath.isNullOrBlank()) {
+                Toast.makeText(
+                    context,
+                    "The captioned video isn't ready yet.",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                val sourceFile = File(outputPath)
+                savingCopy = true
+                scope.launch {
+                    val saved = copyVideoToUri(context.applicationContext, sourceFile, targetUri)
+                    savingCopy = false
+                    Toast.makeText(
+                        context,
+                        if (saved) {
+                            "Saved a copy of your captioned video."
+                        } else {
+                            "Couldn't save the video. Check free space and try again."
+                        },
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
     val copySrt: (CaptionDocument) -> Unit = { document ->
         runCatching {
-            clipboard.setPrimaryClip(
-                ClipData.newPlainText("Captions", document.toSrt()),
-            )
+            clipboard?.setPrimaryClip(ClipData.newPlainText("Captions", document.toSrt()))
         }
         Toast.makeText(context, "SRT copied to clipboard", Toast.LENGTH_SHORT).show()
     }
@@ -125,6 +162,62 @@ fun VideoCaptionsScreen(
         }
         runCatching {
             context.startActivity(Intent.createChooser(send, "Share SRT"))
+        }
+    }
+    val shareVideo: () -> Unit = {
+        val outputPath = uiState.export.outputPath
+        val shared = !outputPath.isNullOrBlank() &&
+            shareSavedVideo(context, File(outputPath))
+        if (!shared) {
+            Toast.makeText(
+                context,
+                "The captioned video isn't available. Save it again first.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    val saveToGallery: () -> Unit = {
+        val outputPath = uiState.export.outputPath
+        if (outputPath.isNullOrBlank()) {
+            Toast.makeText(
+                context,
+                "The captioned video isn't ready yet.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            saveCopyLauncher.launch(File(outputPath).name)
+        } else {
+            val sourceFile = File(outputPath)
+            savingCopy = true
+            scope.launch {
+                val saved = saveVideoToGallery(
+                    context.applicationContext,
+                    sourceFile,
+                    sourceFile.name,
+                )
+                savingCopy = false
+                Toast.makeText(
+                    context,
+                    if (saved) {
+                        "Saved to Gallery in Movies/Caption Studio."
+                    } else {
+                        "Couldn't save to Gallery. Check free space and try again."
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+    val saveCopyAs: () -> Unit = {
+        val outputPath = uiState.export.outputPath
+        if (outputPath.isNullOrBlank()) {
+            Toast.makeText(
+                context,
+                "The captioned video isn't ready yet.",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            saveCopyLauncher.launch(File(outputPath).name)
         }
     }
 
@@ -145,8 +238,12 @@ fun VideoCaptionsScreen(
                 CaptionTopBar(
                     title = "Video captions",
                     subtitle = when {
-                        uiState.document != null -> "Your captions are ready"
-                        uiState.isProcessing -> "Making captions…"
+                        uiState.document != null -> "Captions ready"
+                        uiState.isProcessing -> if (uiState.cancelling) {
+                            "Stopping…"
+                        } else {
+                            "Making captions…"
+                        }
                         uiState.selectedVideo == null -> "Subtitle your videos privately"
                         else -> "Turn speech into subtitles"
                     },
@@ -174,10 +271,22 @@ fun VideoCaptionsScreen(
                     val document = uiState.document
                     val video = uiState.selectedVideo
                     when {
+                        uiState.isProcessing -> ProcessingContent(
+                            uiState = uiState,
+                            onCancelProcessing = viewModel::onCancelProcessing,
+                        )
+
                         document != null -> VideoResultContent(
+                            uiState = uiState,
                             document = document,
+                            savingCopy = savingCopy,
                             onCopySrt = { copySrt(document) },
                             onShareSrt = { shareSrt(document) },
+                            onShareVideo = shareVideo,
+                            onSaveToGallery = saveToGallery,
+                            onSaveCopyAs = saveCopyAs,
+                            onCancelExport = viewModel::onCancelExport,
+                            onRetryExport = viewModel::onRetryExport,
                             onEditSettings = viewModel::onDismissResult,
                             onPickNewVideo = pickVideo,
                         )
@@ -187,20 +296,18 @@ fun VideoCaptionsScreen(
                             onChooseVideo = pickVideo,
                             onDismissVideoError = viewModel::onDismissVideoError,
                             onDismissProcessingError = viewModel::onDismissProcessingError,
-                            onCancelProcessing = viewModel::onCancelProcessing,
                         )
 
                         else -> SelectedVideoContent(
                             uiState = uiState,
                             onPickNewVideo = pickVideo,
                             onLanguageSelected = viewModel::onLanguageSelected,
-                            onEngineSelected = viewModel::onEngineSelected,
                             onDownloadPack = viewModel::onDownloadPack,
                             onCancelDownload = viewModel::onCancelDownload,
                             onGenerate = viewModel::onGenerateRequested,
-                            onCancelProcessing = viewModel::onCancelProcessing,
                             onDismissProcessingError = viewModel::onDismissProcessingError,
                             onDismissVideoError = viewModel::onDismissVideoError,
+                            onDismissSetupError = viewModel::onDismissSetupError,
                         )
                     }
                 }
@@ -215,7 +322,6 @@ private fun NoVideoContent(
     onChooseVideo: () -> Unit,
     onDismissVideoError: () -> Unit,
     onDismissProcessingError: () -> Unit,
-    onCancelProcessing: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -226,19 +332,10 @@ private fun NoVideoContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        if (uiState.isProcessing) {
-            ProcessingCard(
-                progressPercent = uiState.progressPercent,
-                onCancel = onCancelProcessing,
-                modifier = Modifier.widthIn(max = 420.dp),
-            )
-            Spacer(Modifier.height(StudioSpacing.md))
-        } else {
-            VideoEmptyState(
-                onChooseVideo = onChooseVideo,
-                isLoading = uiState.isLoadingVideo,
-            )
-        }
+        VideoEmptyState(
+            onChooseVideo = onChooseVideo,
+            isLoading = uiState.isLoadingVideo,
+        )
         uiState.videoErrorMessage?.let { message ->
             Spacer(Modifier.height(StudioSpacing.md))
             ErrorNotice(
@@ -264,13 +361,12 @@ private fun SelectedVideoContent(
     uiState: VideoCaptionsUiState,
     onPickNewVideo: () -> Unit,
     onLanguageSelected: (CaptionLanguage) -> Unit,
-    onEngineSelected: (SpeechEngineType) -> Unit,
-    onDownloadPack: () -> Unit,
-    onCancelDownload: () -> Unit,
+    onDownloadPack: (String) -> Unit,
+    onCancelDownload: (String) -> Unit,
     onGenerate: () -> Unit,
-    onCancelProcessing: () -> Unit,
     onDismissProcessingError: () -> Unit,
     onDismissVideoError: () -> Unit,
+    onDismissSetupError: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val video = uiState.selectedVideo ?: return
@@ -281,7 +377,7 @@ private fun SelectedVideoContent(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(top = StudioSpacing.xs, bottom = StudioSpacing.lg),
+            .padding(top = StudioSpacing.xs, bottom = StudioSpacing.xl),
         verticalArrangement = Arrangement.spacedBy(StudioSpacing.lg),
     ) {
         VideoPreviewPlayer(uri = Uri.parse(video.uri))
@@ -320,12 +416,8 @@ private fun SelectedVideoContent(
             Spacer(Modifier.width(StudioSpacing.sm))
             ChangeVideoButton(
                 onClick = onPickNewVideo,
-                enabled = !uiState.isProcessing,
+                enabled = !uiState.isLoadingVideo,
             )
-        }
-
-        uiState.warmNotice?.let { notice ->
-            InlineNotice(message = notice)
         }
 
         uiState.videoErrorMessage?.let { message ->
@@ -333,6 +425,21 @@ private fun SelectedVideoContent(
                 message = message,
                 onDismiss = onDismissVideoError,
             )
+        }
+        uiState.processingErrorMessage?.let { message ->
+            ErrorNotice(
+                message = message,
+                onDismiss = onDismissProcessingError,
+            )
+        }
+        uiState.warmNotice?.let { notice ->
+            InlineNotice(message = notice)
+        }
+        uiState.lowRamNotice?.let { notice ->
+            InlineNotice(message = notice)
+        }
+        uiState.phoneVoiceNotice?.let { notice ->
+            InlineNotice(message = notice)
         }
 
         StudioCard(
@@ -367,92 +474,859 @@ private fun SelectedVideoContent(
             contentPadding = PaddingValues(StudioSpacing.lg),
         ) {
             CardHeader(
-                icon = CaptionIcons.Sparkle,
-                title = "Caption option",
-                subtitle = "Pick the best fit for your video and phone. We mark our top pick.",
+                icon = CaptionIcons.Offline,
+                title = "Language packs",
+                subtitle = "Two packs are needed for video captions. They stay on your phone and are checked before use.",
                 accent = accent,
                 accentSoft = accentSoft,
             )
-            Spacer(Modifier.height(StudioSpacing.md))
-            EngineOptionList(
-                options = uiState.engineOptions.map { option ->
-                    EngineOption(
-                        id = option.engine.id,
-                        name = option.engine.displayName,
-                        summary = option.engine.summary,
-                        selected = option.selected,
-                        selectable = option.selectable,
-                        recommended = option.recommended,
-                        warning = option.warning,
+            uiState.requiredPacks.forEachIndexed { index, pack ->
+                if (index == 0) {
+                    Spacer(Modifier.height(StudioSpacing.md))
+                } else {
+                    Spacer(Modifier.height(StudioSpacing.md))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(StudioTheme.colors.subtleDivider),
                     )
-                },
-                onSelect = { id ->
-                    SpeechEngineType.fromId(id)?.let { engine -> onEngineSelected(engine) }
-                },
-                accentColor = accent,
-                accentSoftColor = accentSoft,
-            )
-            val selected = uiState.selectedOption
-            val modelSpec = selected?.modelSpec
-            if (modelSpec != null) {
-                Spacer(Modifier.height(StudioSpacing.md))
-                PackStatusSection(
-                    spec = modelSpec,
-                    status = selected.modelStatus ?: ModelStatus.NotInstalled,
+                    Spacer(Modifier.height(StudioSpacing.md))
+                }
+                RequiredPackSection(
+                    pack = pack,
                     accent = accent,
-                    onDownload = onDownloadPack,
-                    onCancelDownload = onCancelDownload,
+                    onDownload = { onDownloadPack(pack.spec.id) },
+                    onCancelDownload = { onCancelDownload(pack.spec.id) },
                 )
             }
         }
 
-        if (uiState.isProcessing) {
-            ProcessingCard(
-                progressPercent = uiState.progressPercent,
-                onCancel = onCancelProcessing,
+        val failedRun = uiState.processingErrorMessage != null &&
+            uiState.stages.any { it.status != VideoStageStatus.PENDING }
+        StudioCard(
+            shape = RoundedCornerShape(26.dp),
+            contentPadding = PaddingValues(StudioSpacing.lg),
+        ) {
+            CardHeader(
+                icon = CaptionIcons.Sparkle,
+                title = "Caption steps",
+                subtitle = if (failedRun) {
+                    "Here's what happened on the last try."
+                } else {
+                    "All six steps run on your phone, one after another."
+                },
+                accent = accent,
+                accentSoft = accentSoft,
             )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
-                uiState.processingErrorMessage?.let { message ->
-                    ErrorNotice(
-                        message = message,
-                        onDismiss = onDismissProcessingError,
-                    )
+            Spacer(Modifier.height(StudioSpacing.md))
+            Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.md)) {
+                uiState.stages.forEach { stage ->
+                    PipelineStageRow(stage = stage, live = failedRun)
                 }
-                PrimaryActionButton(
-                    text = "Generate captions",
-                    onClick = onGenerate,
-                    enabled = uiState.canGenerate,
-                    leadingIcon = CaptionIcons.Sparkle,
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.sm)) {
+            uiState.setupErrorMessage?.let { message ->
+                ErrorNotice(
+                    message = message,
+                    onDismiss = onDismissSetupError,
+                )
+            }
+            PrimaryActionButton(
+                text = if (uiState.processingErrorMessage != null) {
+                    "Try again"
+                } else {
+                    "Make captions"
+                },
+                onClick = onGenerate,
+                enabled = uiState.canGenerate,
+                leadingIcon = CaptionIcons.Sparkle,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!uiState.arePacksReady) {
+                Text(
+                    text = "Download both packs above to start.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (!uiState.isSelectedEngineReady) {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(CaptionIcons.Lock),
+                    contentDescription = null,
+                    tint = StudioTheme.colors.positive,
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "Everything runs on your phone",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProcessingContent(
+    uiState: VideoCaptionsUiState,
+    onCancelProcessing: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = StudioTheme.colors.videoAccent
+    val accentSoft = StudioTheme.colors.videoAccentSoft
+    val percent = uiState.progressPercent.coerceIn(0, 100)
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(top = StudioSpacing.xs, bottom = StudioSpacing.xl),
+        verticalArrangement = Arrangement.spacedBy(StudioSpacing.lg),
+    ) {
+        StudioCard(
+            shape = RoundedCornerShape(26.dp),
+            contentPadding = PaddingValues(StudioSpacing.lg),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(accentSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(CaptionIcons.Subtitles),
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(StudioSpacing.sm))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Download the selected pack to turn on captions.",
+                        text = if (uiState.cancelling) "Stopping…" else "Making captions…",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = uiState.selectedVideo?.displayName ?: "Your video",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(StudioSpacing.md))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "Runs privately on your phone",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(StudioSpacing.xs))
+            LinearProgressIndicator(
+                progress = { percent / 100f },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50)),
+                color = accent,
+                trackColor = StudioTheme.colors.cardBorder,
+            )
+            Spacer(Modifier.height(StudioSpacing.md))
+            SecondaryActionButton(
+                text = if (uiState.cancelling) "Stopping…" else "Cancel",
+                onClick = onCancelProcessing,
+                enabled = !uiState.cancelling,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        StudioCard(
+            shape = RoundedCornerShape(26.dp),
+            contentPadding = PaddingValues(StudioSpacing.lg),
+        ) {
+            CardHeader(
+                icon = CaptionIcons.Sparkle,
+                title = "Caption steps",
+                subtitle = "One step at a time, on your phone.",
+                accent = accent,
+                accentSoft = accentSoft,
+            )
+            Spacer(Modifier.height(StudioSpacing.md))
+            Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.md)) {
+                uiState.stages.forEach { stage ->
+                    PipelineStageRow(stage = stage, live = true)
+                }
+            }
+        }
+
+        if (uiState.cancelling) {
+            Text(
+                text = "Stopping safely and cleaning up…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PipelineStageRow(
+    stage: VideoStageUi,
+    live: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = StudioTheme.colors
+    val accent = colors.videoAccent
+    val errorColor = MaterialTheme.colorScheme.error
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Box(
+            modifier = Modifier.size(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when (stage.status) {
+                VideoStageStatus.DONE -> Icon(
+                    painter = painterResource(CaptionIcons.CheckCircle),
+                    contentDescription = null,
+                    tint = colors.positive,
+                    modifier = Modifier.size(20.dp),
+                )
+
+                VideoStageStatus.FAILED -> Icon(
+                    painter = painterResource(CaptionIcons.Close),
+                    contentDescription = null,
+                    tint = errorColor,
+                    modifier = Modifier.size(18.dp),
+                )
+
+                VideoStageStatus.SKIPPED -> Icon(
+                    painter = painterResource(CaptionIcons.Info),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+
+                VideoStageStatus.RUNNING -> CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    color = accent,
+                    strokeWidth = 2.dp,
+                )
+
+                VideoStageStatus.PENDING -> Box(
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, colors.cardBorder, CircleShape),
+                )
+            }
+        }
+        Spacer(Modifier.width(StudioSpacing.sm))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stage.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                if (live || stage.status != VideoStageStatus.PENDING) {
+                    val label: String
+                    val labelColor: Color
+                    when (stage.status) {
+                        VideoStageStatus.DONE -> {
+                            label = "Done"
+                            labelColor = colors.positive
+                        }
+
+                        VideoStageStatus.FAILED -> {
+                            label = "Didn't finish"
+                            labelColor = errorColor
+                        }
+
+                        VideoStageStatus.SKIPPED -> {
+                            label = "Skipped"
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        VideoStageStatus.RUNNING -> {
+                            label = "${stage.progressPercent.coerceIn(0, 100)}%"
+                            labelColor = accent
+                        }
+
+                        VideoStageStatus.PENDING -> {
+                            label = "Next"
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    }
+                    Spacer(Modifier.width(StudioSpacing.xs))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = labelColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = stage.message?.takeIf { it.isNotBlank() } ?: stage.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (stage.status == VideoStageStatus.FAILED) {
+                    errorColor
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            if (stage.status == VideoStageStatus.RUNNING) {
+                Spacer(Modifier.height(StudioSpacing.xs))
+                LinearProgressIndicator(
+                    progress = { stage.progressPercent.coerceIn(0, 100) / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50)),
+                    color = accent,
+                    trackColor = colors.cardBorder,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RequiredPackSection(
+    pack: RequiredPackUi,
+    accent: Color,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = StudioTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = pack.roleName,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            when (pack.status) {
+                ModelStatus.Installed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        painter = painterResource(CaptionIcons.CheckCircle),
+                        contentDescription = null,
+                        tint = colors.positive,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Ready",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.positive,
+                    )
+                }
+
+                is ModelStatus.Downloading -> Text(
+                    text = "Downloading",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                )
+
+                is ModelStatus.Failed -> Text(
+                    text = "Needs attention",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+
+                ModelStatus.NotInstalled -> Text(
+                    text = "Not downloaded",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "${pack.spec.title} · ${formatFileSize(pack.spec.sizeBytes) ?: "Small download"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when (val status = pack.status) {
+            ModelStatus.Installed -> Unit
+
+            ModelStatus.NotInstalled -> {
+                Spacer(Modifier.height(StudioSpacing.xs))
+                Text(
+                    text = pack.spec.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(StudioSpacing.sm))
+                PrimaryActionButton(
+                    text = "Download pack",
+                    onClick = onDownload,
+                    leadingIcon = CaptionIcons.Download,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            is ModelStatus.Downloading -> {
+                Spacer(Modifier.height(StudioSpacing.xs))
+                val label = when (status.phase) {
+                    DownloadPhase.DOWNLOADING -> status.percent?.let {
+                        "Downloading… $it%"
+                    } ?: "Starting download…"
+
+                    DownloadPhase.VERIFYING -> "Checking the download…"
+                    DownloadPhase.EXTRACTING -> "Finishing the pack…"
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(StudioSpacing.xs))
+                val percent = status.percent
+                if (status.phase == DownloadPhase.DOWNLOADING && percent != null) {
+                    LinearProgressIndicator(
+                        progress = { percent / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(50)),
+                        color = accent,
+                        trackColor = colors.cardBorder,
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(50)),
+                        color = accent,
+                        trackColor = colors.cardBorder,
+                    )
+                }
+                Spacer(Modifier.height(StudioSpacing.sm))
+                SecondaryActionButton(
+                    text = "Cancel download",
+                    onClick = onCancelDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            is ModelStatus.Failed -> {
+                Spacer(Modifier.height(StudioSpacing.xs))
+                Text(
+                    text = status.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.height(StudioSpacing.sm))
+                PrimaryActionButton(
+                    text = "Try again",
+                    onClick = onDownload,
+                    leadingIcon = CaptionIcons.Download,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VideoResultContent(
+    uiState: VideoCaptionsUiState,
+    document: CaptionDocument,
+    savingCopy: Boolean,
+    onCopySrt: () -> Unit,
+    onShareSrt: () -> Unit,
+    onShareVideo: () -> Unit,
+    onSaveToGallery: () -> Unit,
+    onSaveCopyAs: () -> Unit,
+    onCancelExport: () -> Unit,
+    onRetryExport: () -> Unit,
+    onEditSettings: () -> Unit,
+    onPickNewVideo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var copied by remember(document) { mutableStateOf(false) }
+    val accent = StudioTheme.colors.videoAccent
+    val accentSoft = StudioTheme.colors.videoAccentSoft
+    val colors = StudioTheme.colors
+    val uncertainCount = remember(document) { document.cues.count { it.uncertain } }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = StudioSpacing.xs, bottom = StudioSpacing.xl),
+        verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
+    ) {
+        item {
+            StudioCard(
+                shape = RoundedCornerShape(26.dp),
+                contentPadding = PaddingValues(StudioSpacing.lg),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(colors.positiveSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            painter = painterResource(CaptionIcons.CheckCircle),
+                            contentDescription = null,
+                            tint = colors.positive,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(StudioSpacing.sm))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Captions are ready",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = document.title,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(StudioSpacing.md))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
+                ) {
+                    InfoPill(
+                        text = if (document.cues.size == 1) {
+                            "1 caption"
+                        } else {
+                            "${document.cues.size} captions"
+                        },
+                    )
+                    InfoPill(text = document.language.displayName)
+                    InfoPill(text = "On-device", icon = CaptionIcons.Lock)
+                    if (uncertainCount > 0) {
+                        InfoPill(
+                            text = if (uncertainCount == 1) {
+                                "1 to check"
+                            } else {
+                                "$uncertainCount to check"
+                            },
+                            icon = CaptionIcons.Info,
+                            containerColor = accentSoft,
+                            contentColor = accent,
+                        )
+                    }
+                }
+                if (uncertainCount > 0) {
+                    Spacer(Modifier.height(StudioSpacing.sm))
+                    Text(
+                        text = "Captions marked Check were less certain. Give them a quick look.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(StudioSpacing.md))
+                PrimaryActionButton(
+                    text = if (copied) "SRT copied" else "Copy SRT",
+                    onClick = {
+                        onCopySrt()
+                        copied = true
+                    },
+                    leadingIcon = if (copied) CaptionIcons.Check else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(StudioSpacing.sm))
+                SecondaryActionButton(
+                    text = "Share SRT",
+                    onClick = onShareSrt,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        item {
+            ExportCard(
+                export = uiState.export,
+                savingCopy = savingCopy,
+                onShareVideo = onShareVideo,
+                onSaveToGallery = onSaveToGallery,
+                onSaveCopyAs = onSaveCopyAs,
+                onCancelExport = onCancelExport,
+                onRetryExport = onRetryExport,
+            )
+        }
+
+        if (document.cues.isEmpty()) {
+            item {
+                StudioCard(
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(StudioSpacing.lg),
+                ) {
+                    Text(
+                        text = "No captions were found in this video.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            itemsIndexed(document.cues) { _, cue ->
+                StudioCard(
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = StudioSpacing.md,
+                        vertical = StudioSpacing.sm,
+                    ),
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Text(
+                            text = cue.index.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                            modifier = Modifier
+                                .width(24.dp)
+                                .padding(top = 3.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "${formatDuration(cue.startMs)} – ${formatDuration(cue.endMs)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (cue.uncertain) {
+                                    InfoPill(
+                                        text = "Check",
+                                        icon = CaptionIcons.Info,
+                                        containerColor = accentSoft,
+                                        contentColor = accent,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = cue.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            StudioCard(
+                shape = RoundedCornerShape(26.dp),
+                contentPadding = PaddingValues(StudioSpacing.lg),
+            ) {
+                CardHeader(
+                    icon = CaptionIcons.Subtitles,
+                    title = "Caption steps",
+                    subtitle = "Here's how each step finished.",
+                    accent = accent,
+                    accentSoft = accentSoft,
+                )
+                Spacer(Modifier.height(StudioSpacing.md))
+                Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.md)) {
+                    uiState.stages.forEach { stage ->
+                        PipelineStageRow(stage = stage, live = true)
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(StudioSpacing.xs))
+            SecondaryActionButton(
+                text = "Change settings",
+                onClick = onEditSettings,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(StudioSpacing.xs))
+            SecondaryActionButton(
+                text = "Caption another video",
+                onClick = onPickNewVideo,
+                leadingIcon = CaptionIcons.VideoLibrary,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExportCard(
+    export: VideoExportState,
+    savingCopy: Boolean,
+    onShareVideo: () -> Unit,
+    onSaveToGallery: () -> Unit,
+    onSaveCopyAs: () -> Unit,
+    onCancelExport: () -> Unit,
+    onRetryExport: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = StudioTheme.colors.videoAccent
+    val accentSoft = StudioTheme.colors.videoAccentSoft
+    val colors = StudioTheme.colors
+
+    StudioCard(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(26.dp),
+        contentPadding = PaddingValues(StudioSpacing.lg),
+    ) {
+        when (export.status) {
+            VideoExportStatus.NOT_STARTED,
+            VideoExportStatus.RUNNING -> {
+                CardHeader(
+                    icon = CaptionIcons.Download,
+                    title = "Saving captioned video…",
+                    subtitle = "This makes a new copy. Your original video stays untouched.",
+                    accent = accent,
+                    accentSoft = accentSoft,
+                )
+                Spacer(Modifier.height(StudioSpacing.md))
+                val percent = export.progressPercent.coerceIn(0, 100)
+                Text(
+                    text = "$percent%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent,
+                )
+                Spacer(Modifier.height(StudioSpacing.xs))
+                LinearProgressIndicator(
+                    progress = { percent / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50)),
+                    color = accent,
+                    trackColor = colors.cardBorder,
+                )
+                Spacer(Modifier.height(StudioSpacing.md))
+                SecondaryActionButton(
+                    text = "Cancel saving",
+                    onClick = onCancelExport,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            VideoExportStatus.DONE -> {
+                val outputPath = export.outputPath
+                if (outputPath.isNullOrBlank()) {
+                    CardHeader(
+                        icon = CaptionIcons.Subtitles,
+                        title = "Captioned video",
+                        subtitle = "The saved video isn't available right now. Try saving it again.",
+                        accent = accent,
+                        accentSoft = accentSoft,
+                    )
+                    Spacer(Modifier.height(StudioSpacing.md))
+                    PrimaryActionButton(
+                        text = "Save video again",
+                        onClick = onRetryExport,
+                        leadingIcon = CaptionIcons.Download,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    val savedName = File(outputPath).name
+                    CardHeader(
+                        icon = CaptionIcons.CheckCircle,
+                        title = "Captioned video saved",
+                        subtitle = "A new copy is ready. Your original video wasn't changed.",
+                        accent = colors.positive,
+                        accentSoft = colors.positiveSoft,
+                    )
+                    Spacer(Modifier.height(StudioSpacing.sm))
+                    Text(
+                        text = savedName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(StudioSpacing.md))
+                    PrimaryActionButton(
+                        text = "Share captioned video",
+                        onClick = onShareVideo,
+                        enabled = !savingCopy,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(StudioSpacing.sm))
+                    SecondaryActionButton(
+                        text = if (savingCopy) {
+                            "Saving copy…"
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            "Save to Gallery"
+                        } else {
+                            "Save a copy"
+                        },
+                        onClick = onSaveToGallery,
+                        enabled = !savingCopy,
+                        leadingIcon = CaptionIcons.Download,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(StudioSpacing.sm))
+                    SecondaryActionButton(
+                        text = "Save as…",
+                        onClick = onSaveCopyAs,
+                        enabled = !savingCopy,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        painter = painterResource(CaptionIcons.Lock),
-                        contentDescription = null,
-                        tint = StudioTheme.colors.positive,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
+            }
+
+            VideoExportStatus.FAILED -> {
+                CardHeader(
+                    icon = CaptionIcons.Info,
+                    title = "Captioned video wasn't saved",
+                    subtitle = "Your captions are safe. You can try saving again or share the SRT.",
+                    accent = accent,
+                    accentSoft = accentSoft,
+                )
+                export.errorMessage?.let { message ->
+                    Spacer(Modifier.height(StudioSpacing.sm))
                     Text(
-                        text = "Processed privately on your device",
+                        text = message,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Spacer(Modifier.height(StudioSpacing.md))
+                PrimaryActionButton(
+                    text = "Try saving again",
+                    onClick = onRetryExport,
+                    leadingIcon = CaptionIcons.Download,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -498,186 +1372,6 @@ private fun CardHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-    }
-}
-
-@Composable
-private fun PackStatusSection(
-    spec: SpeechModelSpec,
-    status: ModelStatus,
-    accent: Color,
-    onDownload: () -> Unit,
-    onCancelDownload: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = StudioTheme.colors
-    Column(modifier = modifier.fillMaxWidth()) {
-        when (status) {
-            ModelStatus.Installed -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(CaptionIcons.CheckCircle),
-                        contentDescription = null,
-                        tint = colors.positive,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "${spec.title} is ready on this phone",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.positive,
-                    )
-                }
-            }
-
-            ModelStatus.NotInstalled -> {
-                Text(
-                    text = "${spec.title} isn't downloaded yet",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "${spec.description} Download size: ${
-                        formatFileSize(spec.sizeBytes) ?: "small"
-                    }.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(StudioSpacing.sm))
-                PrimaryActionButton(
-                    text = "Download pack",
-                    onClick = onDownload,
-                    leadingIcon = CaptionIcons.Download,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            is ModelStatus.Downloading -> {
-                val label = when (status.phase) {
-                    DownloadPhase.DOWNLOADING -> status.percent?.let {
-                        "Downloading ${spec.title}… $it%"
-                    } ?: "Starting download…"
-
-                    DownloadPhase.VERIFYING -> "Checking ${spec.title}…"
-                    DownloadPhase.EXTRACTING -> "Finishing ${spec.title}…"
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(StudioSpacing.xs))
-                val percent = status.percent
-                if (status.phase == DownloadPhase.DOWNLOADING && percent != null) {
-                    LinearProgressIndicator(
-                        progress = { percent / 100f },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50)),
-                        color = accent,
-                        trackColor = colors.cardBorder,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50)),
-                        color = accent,
-                        trackColor = colors.cardBorder,
-                    )
-                }
-                Spacer(Modifier.height(StudioSpacing.sm))
-                SecondaryActionButton(
-                    text = "Cancel download",
-                    onClick = onCancelDownload,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            is ModelStatus.Failed -> {
-                Text(
-                    text = status.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Spacer(Modifier.height(StudioSpacing.sm))
-                PrimaryActionButton(
-                    text = "Try again",
-                    onClick = onDownload,
-                    leadingIcon = CaptionIcons.Download,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProcessingCard(
-    progressPercent: Int,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val accent = StudioTheme.colors.videoAccent
-    val accentSoft = StudioTheme.colors.videoAccentSoft
-    val percent = progressPercent.coerceIn(0, 100)
-
-    StudioCard(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        contentPadding = PaddingValues(StudioSpacing.lg),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(accentSoft),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(CaptionIcons.Subtitles),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Spacer(Modifier.width(StudioSpacing.sm))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Making captions…",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "This runs privately on your phone.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Spacer(Modifier.height(StudioSpacing.md))
-        Text(
-            text = "$percent%",
-            style = MaterialTheme.typography.labelMedium,
-            color = accent,
-        )
-        Spacer(Modifier.height(StudioSpacing.xs))
-        LinearProgressIndicator(
-            progress = { percent / 100f },
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(50)),
-            color = accent,
-            trackColor = StudioTheme.colors.cardBorder,
-        )
-        Spacer(Modifier.height(StudioSpacing.sm))
-        SecondaryActionButton(
-            text = "Cancel",
-            onClick = onCancel,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -790,155 +1484,6 @@ private fun ChangeVideoButton(
                     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
                 },
                 maxLines = 1,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun VideoResultContent(
-    document: CaptionDocument,
-    onCopySrt: () -> Unit,
-    onShareSrt: () -> Unit,
-    onEditSettings: () -> Unit,
-    onPickNewVideo: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var copied by remember(document) { mutableStateOf(false) }
-    val accent = StudioTheme.colors.videoAccent
-    val accentSoft = StudioTheme.colors.videoAccentSoft
-
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = StudioSpacing.xs, bottom = StudioSpacing.xl),
-        verticalArrangement = Arrangement.spacedBy(StudioSpacing.md),
-    ) {
-        item {
-            StudioCard(
-                shape = RoundedCornerShape(26.dp),
-                contentPadding = PaddingValues(StudioSpacing.lg),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(StudioTheme.colors.positiveSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            painter = painterResource(CaptionIcons.CheckCircle),
-                            contentDescription = null,
-                            tint = StudioTheme.colors.positive,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(StudioSpacing.sm))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Captions are ready",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = document.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(StudioSpacing.md))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(StudioSpacing.xs),
-                ) {
-                    InfoPill(
-                        text = if (document.cues.size == 1) {
-                            "1 caption"
-                        } else {
-                            "${document.cues.size} captions"
-                        },
-                    )
-                    InfoPill(text = document.language.displayName)
-                    InfoPill(text = "On-device", icon = CaptionIcons.Lock)
-                }
-                Spacer(Modifier.height(StudioSpacing.md))
-                PrimaryActionButton(
-                    text = if (copied) "SRT copied" else "Copy SRT",
-                    onClick = {
-                        onCopySrt()
-                        copied = true
-                    },
-                    leadingIcon = if (copied) CaptionIcons.Check else null,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(StudioSpacing.sm))
-                SecondaryActionButton(
-                    text = "Share SRT",
-                    onClick = onShareSrt,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (document.cues.isEmpty()) {
-                    Spacer(Modifier.height(StudioSpacing.md))
-                    Text(
-                        text = "No captions were found in this video.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        itemsIndexed(document.cues) { _, cue ->
-            StudioCard(
-                shape = RoundedCornerShape(20.dp),
-                contentPadding = PaddingValues(
-                    horizontal = StudioSpacing.md,
-                    vertical = StudioSpacing.sm,
-                ),
-            ) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Text(
-                        text = cue.index.toString(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        modifier = Modifier
-                            .width(24.dp)
-                            .padding(top = 3.dp),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${formatDuration(cue.startMs)} – ${formatDuration(cue.endMs)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = cue.text,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            Spacer(Modifier.height(StudioSpacing.xs))
-            SecondaryActionButton(
-                text = "Edit settings",
-                onClick = onEditSettings,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(StudioSpacing.xs))
-            SecondaryActionButton(
-                text = "Caption another video",
-                onClick = onPickNewVideo,
-                leadingIcon = CaptionIcons.VideoLibrary,
-                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

@@ -19,6 +19,7 @@ object SpeechProtocol {
     const val KEY_LANGUAGE = "language"
     const val KEY_MODEL_PATH = "model_path"
     const val KEY_MODE = "mode"
+    const val KEY_AUDIO_PATH = "audio_path"
     const val KEY_AUDIO = "audio"
     const val KEY_EVENT = "event"
     const val KEY_TEXT = "text"
@@ -35,6 +36,8 @@ object SpeechProtocol {
     const val EVENT_PROGRESS = "progress"
     const val EVENT_DONE = "done"
     const val EVENT_ERROR = "error"
+    const val EVENT_RELEASED = "released"
+    const val EVENT_SKIPPED = "skipped"
 }
 
 object SpeechMode {

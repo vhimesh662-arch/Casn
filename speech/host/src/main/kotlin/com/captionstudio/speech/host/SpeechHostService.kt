@@ -17,11 +17,13 @@ import com.captionstudio.speech.api.SpeechMode
 import com.captionstudio.speech.api.SpeechPayloadCodec
 import com.captionstudio.speech.api.SpeechProtocol
 import com.captionstudio.speech.api.SystemSpeechSupport
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Runs in the isolated `:speech` process. Owns the one active speech engine,
  * feeds PCM audio to it, forwards results over Messenger, and releases the
- * engine/model as soon as a session ends or is cancelled.
+ * engine/model before reporting completion or cancellation. A new session is
+ * rejected until the previous engine's release callback has fired.
  */
 class SpeechHostService : Service() {
 
@@ -69,31 +71,23 @@ class SpeechHostService : Service() {
         val sessionId = data.getInt(SpeechProtocol.KEY_SESSION_ID, 0)
         val replyTo = message.replyTo ?: return
         if (active != null) {
-            sendEventTo(
-                replyTo,
-                sessionId,
-                SpeechProtocol.EVENT_ERROR,
-            ) {
-                putString(
-                    SpeechProtocol.KEY_MESSAGE,
-                    "Another caption session is already running. Please stop it first.",
-                )
-            }
+            sendImmediateTerminal(
+                replyTo = replyTo,
+                sessionId = sessionId,
+                event = SpeechProtocol.EVENT_ERROR,
+                message = "Another caption session is already running. Please stop it first.",
+            )
             return
         }
 
         val engineType = SpeechEngineType.fromId(data.getString(SpeechProtocol.KEY_ENGINE))
         if (engineType == null) {
-            sendEventTo(
-                replyTo,
-                sessionId,
-                SpeechProtocol.EVENT_ERROR,
-            ) {
-                putString(
-                    SpeechProtocol.KEY_MESSAGE,
-                    "This caption option isn't available. Please try another.",
-                )
-            }
+            sendImmediateTerminal(
+                replyTo = replyTo,
+                sessionId = sessionId,
+                event = SpeechProtocol.EVENT_ERROR,
+                message = "This caption option isn't available. Please try another.",
+            )
             return
         }
 
@@ -101,63 +95,62 @@ class SpeechHostService : Service() {
             ?: CaptionLanguage.ENGLISH
         val modelPath = data.getString(SpeechProtocol.KEY_MODEL_PATH)
         val mode = data.getString(SpeechProtocol.KEY_MODE) ?: SpeechMode.FILE
+        val audioPath = data.getString(SpeechProtocol.KEY_AUDIO_PATH)
 
-        if (engineType == SpeechEngineType.ANDROID_SPEECH) {
-            if (mode != SpeechMode.LIVE) {
-                sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_ERROR) {
-                    putString(
-                        SpeechProtocol.KEY_MESSAGE,
-                        "Phone Voice works for live captions only. Choose Lite Offline for videos.",
-                    )
-                }
-                return
-            }
-            if (!SystemSpeechSupport.isBuiltInAvailable(applicationContext)) {
-                sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_ERROR) {
-                    putString(
-                        SpeechProtocol.KEY_MESSAGE,
-                        "Phone Voice isn't available on this phone. Choose another option.",
-                    )
-                }
-                return
-            }
-        } else if (modelPath.isNullOrBlank()) {
-            sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_ERROR) {
-                putString(
-                    SpeechProtocol.KEY_MESSAGE,
-                    "The language pack isn't ready. Download it from Language packs and try again.",
-                )
-            }
+        if (engineType == SpeechEngineType.ANDROID_SPEECH &&
+            mode == SpeechMode.LIVE &&
+            !SystemSpeechSupport.isBuiltInAvailable(applicationContext)
+        ) {
+            sendImmediateTerminal(
+                replyTo = replyTo,
+                sessionId = sessionId,
+                event = SpeechProtocol.EVENT_ERROR,
+                message = "Phone Voice isn't available on this phone. Choose another option.",
+            )
+            return
+        }
+        if (engineType != SpeechEngineType.ANDROID_SPEECH && modelPath.isNullOrBlank()) {
+            sendImmediateTerminal(
+                replyTo = replyTo,
+                sessionId = sessionId,
+                event = SpeechProtocol.EVENT_ERROR,
+                message = "The language pack isn't ready. Download it from Language packs and try again.",
+            )
             return
         }
 
         val callbacks = SessionCallbacks(sessionId)
         val engine = try {
             when (engineType) {
-                SpeechEngineType.VOSK -> VoskHostEngine(modelPath!!, callbacks)
+                SpeechEngineType.VOSK -> VoskHostEngine(
+                    modelPath = modelPath!!,
+                    mode = mode,
+                    callbacks = callbacks,
+                    audioPath = audioPath,
+                )
                 SpeechEngineType.WHISPER -> WhisperHostEngine(
                     context = applicationContext,
                     modelPath = modelPath!!,
                     language = language,
                     mode = mode,
                     callbacks = callbacks,
-                    hostHandler = handler,
+                    audioPath = audioPath,
                 )
                 SpeechEngineType.ANDROID_SPEECH -> AndroidSpeechHostEngine(
                     context = applicationContext,
                     language = language,
                     mode = mode,
                     callbacks = callbacks,
-                    hostHandler = handler,
+                    audioPath = audioPath,
                 )
             }
         } catch (_: Throwable) {
-            sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_ERROR) {
-                putString(
-                    SpeechProtocol.KEY_MESSAGE,
-                    "Something went wrong while starting captions. Please try again.",
-                )
-            }
+            sendImmediateTerminal(
+                replyTo = replyTo,
+                sessionId = sessionId,
+                event = SpeechProtocol.EVENT_ERROR,
+                message = "Something went wrong while starting captions. Please try again.",
+            )
             return
         }
 
@@ -166,16 +159,11 @@ class SpeechHostService : Service() {
         try {
             engine.start()
         } catch (_: Throwable) {
-            if (active === session) {
-                active = null
-                runCatching { engine.cancel() }
-                sendEvent(session, SpeechProtocol.EVENT_ERROR) {
-                    putString(
-                        SpeechProtocol.KEY_MESSAGE,
-                        "Something went wrong while starting captions. Please try again.",
-                    )
-                }
-            }
+            finishSession(
+                session = session,
+                terminalEvent = SpeechProtocol.EVENT_ERROR,
+                message = "Something went wrong while starting captions. Please try again.",
+            )
         }
     }
 
@@ -183,46 +171,105 @@ class SpeechHostService : Service() {
         val data = message.data ?: return
         val sessionId = data.getInt(SpeechProtocol.KEY_SESSION_ID, 0)
         val bytes = data.getByteArray(SpeechProtocol.KEY_AUDIO) ?: return
-        val session = active?.takeIf { it.sessionId == sessionId } ?: return
+        val session = active?.takeIf { it.sessionId == sessionId && !it.finishing } ?: return
         try {
             session.engine.feed(bytes)
         } catch (_: Throwable) {
-            failSession(session, "Something went wrong while making captions. Please try again.")
+            finishSession(
+                session = session,
+                terminalEvent = SpeechProtocol.EVENT_ERROR,
+                message = "Something went wrong while making captions. Please try again.",
+            )
         }
     }
 
     private fun handleEnd(message: Message) {
         val data = message.data ?: return
         val sessionId = data.getInt(SpeechProtocol.KEY_SESSION_ID, 0)
-        val session = active?.takeIf { it.sessionId == sessionId } ?: return
+        val session = active?.takeIf { it.sessionId == sessionId && !it.finishing } ?: return
         try {
             session.engine.finish()
         } catch (_: Throwable) {
-            failSession(session, "Something went wrong while making captions. Please try again.")
+            finishSession(
+                session = session,
+                terminalEvent = SpeechProtocol.EVENT_ERROR,
+                message = "Something went wrong while making captions. Please try again.",
+            )
         }
     }
 
     private fun handleCancel(message: Message) {
         val data = message.data ?: return
         val sessionId = data.getInt(SpeechProtocol.KEY_SESSION_ID, 0)
-        val session = active?.takeIf { it.sessionId == sessionId } ?: return
-        active = null
-        runCatching { session.engine.cancel() }
+        val replyTo = message.replyTo
+        val session = active?.takeIf { it.sessionId == sessionId }
+        if (session == null) {
+            // The session already finished and its engine is released. Still
+            // acknowledge the barrier so the client never waits forever.
+            if (replyTo != null) {
+                sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_RELEASED)
+            }
+            return
+        }
+        if (session.finishing) return
+        finishSession(session, SpeechProtocol.EVENT_DONE, null)
     }
 
-    private fun failSession(session: HostSession, message: String) {
-        if (active !== session) return
-        active = null
-        runCatching { session.engine.cancel() }
-        sendEvent(session, SpeechProtocol.EVENT_ERROR) {
-            putString(SpeechProtocol.KEY_MESSAGE, message)
+    private fun finishSession(
+        session: HostSession,
+        terminalEvent: String,
+        message: String?,
+    ) {
+        if (active !== session || session.finishing) return
+        session.finishing = true
+        val delivered = AtomicBoolean(false)
+        val onReleased = {
+            if (delivered.compareAndSet(false, true)) {
+                handler.post {
+                    deliverReleasedAndTerminal(session, terminalEvent, message)
+                }
+            }
+        }
+        try {
+            session.engine.release(onReleased)
+        } catch (_: Throwable) {
+            onReleased()
+        }
+    }
+
+    private fun deliverReleasedAndTerminal(
+        session: HostSession,
+        terminalEvent: String,
+        message: String?,
+    ) {
+        if (session.releasedHandled) return
+        session.releasedHandled = true
+        if (active === session) active = null
+        sendEvent(session, SpeechProtocol.EVENT_RELEASED)
+        sendEvent(session, terminalEvent) {
+            if (message != null) putString(SpeechProtocol.KEY_MESSAGE, message)
+        }
+    }
+
+    private fun sendImmediateTerminal(
+        replyTo: Messenger,
+        sessionId: Int,
+        event: String,
+        message: String?,
+    ) {
+        sendEventTo(replyTo, sessionId, SpeechProtocol.EVENT_RELEASED)
+        sendEventTo(replyTo, sessionId, event) {
+            if (message != null) putString(SpeechProtocol.KEY_MESSAGE, message)
         }
     }
 
     private fun cleanupActive() {
         val session = active
         active = null
-        runCatching { session?.engine?.cancel() }
+        if (session != null) {
+            session.finishing = true
+            runCatching { session.engine.release { } }
+        }
     }
 
     private fun sendEvent(
@@ -256,16 +303,19 @@ class SpeechHostService : Service() {
 
     private inner class SessionCallbacks(private val sessionId: Int) : HostCallbacks {
 
-        private fun current(): HostSession? =
-            active?.takeIf { it.sessionId == sessionId }
+        private fun withActive(block: (HostSession) -> Unit) {
+            handler.post {
+                val session = active?.takeIf { it.sessionId == sessionId } ?: return@post
+                if (session.finishing) return@post
+                block(session)
+            }
+        }
 
-        override fun onStarted() {
-            val session = current() ?: return
+        override fun onStarted() = withActive { session ->
             sendEvent(session, SpeechProtocol.EVENT_STARTED)
         }
 
-        override fun onPartial(text: String) {
-            val session = current() ?: return
+        override fun onPartial(text: String) = withActive { session ->
             sendEvent(session, SpeechProtocol.EVENT_PARTIAL) {
                 putString(SpeechProtocol.KEY_TEXT, text)
             }
@@ -275,8 +325,7 @@ class SpeechHostService : Service() {
             text: String,
             words: List<RecognizedWord>,
             segments: List<RecognizedSegment>,
-        ) {
-            val session = current() ?: return
+        ) = withActive { session ->
             sendEvent(session, SpeechProtocol.EVENT_FINAL) {
                 putString(SpeechProtocol.KEY_TEXT, text)
                 if (words.isNotEmpty()) {
@@ -291,25 +340,22 @@ class SpeechHostService : Service() {
             }
         }
 
-        override fun onProgress(percent: Int) {
-            val session = current() ?: return
+        override fun onProgress(percent: Int) = withActive { session ->
             sendEvent(session, SpeechProtocol.EVENT_PROGRESS) {
                 putInt(SpeechProtocol.KEY_PROGRESS, percent)
             }
         }
 
-        override fun onDone() {
-            val session = current() ?: return
-            active = null
-            sendEvent(session, SpeechProtocol.EVENT_DONE)
+        override fun onDone() = withActive { session ->
+            finishSession(session, SpeechProtocol.EVENT_DONE, null)
         }
 
-        override fun onError(message: String) {
-            val session = current() ?: return
-            active = null
-            sendEvent(session, SpeechProtocol.EVENT_ERROR) {
-                putString(SpeechProtocol.KEY_MESSAGE, message)
-            }
+        override fun onError(message: String) = withActive { session ->
+            finishSession(session, SpeechProtocol.EVENT_ERROR, message)
+        }
+
+        override fun onSkipped(message: String) = withActive { session ->
+            finishSession(session, SpeechProtocol.EVENT_SKIPPED, message)
         }
     }
 
@@ -317,5 +363,8 @@ class SpeechHostService : Service() {
         val sessionId: Int,
         val replyTo: Messenger,
         val engine: HostEngine,
-    )
+    ) {
+        var finishing = false
+        var releasedHandled = false
+    }
 }

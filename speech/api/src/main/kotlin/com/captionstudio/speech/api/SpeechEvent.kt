@@ -18,4 +18,5 @@ interface SpeechSessionListener {
     fun onFinal(result: FinalSpeechResult) {}
     fun onDone() {}
     fun onError(message: String) {}
+    fun onSkipped(message: String) {}
 }

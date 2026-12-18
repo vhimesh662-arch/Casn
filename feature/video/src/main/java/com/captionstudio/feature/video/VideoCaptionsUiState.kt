@@ -2,51 +2,55 @@ package com.captionstudio.feature.video
 
 import com.captionstudio.core.model.CaptionDocument
 import com.captionstudio.core.model.CaptionLanguage
-import com.captionstudio.core.model.SpeechEngineType
 import com.captionstudio.core.model.VideoAssetInfo
 import com.captionstudio.data.models.ModelStatus
 import com.captionstudio.data.models.SpeechModelSpec
+import com.captionstudio.speech.api.VideoExportState
+import com.captionstudio.speech.api.VideoStageId
+import com.captionstudio.speech.api.VideoStageStatus
 
-data class VideoEngineOptionUi(
-    val engine: SpeechEngineType,
-    val recommended: Boolean,
-    val selectable: Boolean,
-    val selected: Boolean,
-    val warning: String?,
-    val modelSpec: SpeechModelSpec?,
-    val modelStatus: ModelStatus?,
+data class RequiredPackUi(
+    val roleName: String,
+    val spec: SpeechModelSpec,
+    val status: ModelStatus,
+) {
+    val isReady: Boolean
+        get() = status == ModelStatus.Installed
+}
+
+data class VideoStageUi(
+    val id: VideoStageId,
+    val title: String,
+    val description: String,
+    val status: VideoStageStatus = VideoStageStatus.PENDING,
+    val progressPercent: Int = 0,
+    val message: String? = null,
 )
 
 data class VideoCaptionsUiState(
     val selectedVideo: VideoAssetInfo? = null,
     val selectedLanguage: CaptionLanguage = CaptionLanguage.ENGLISH,
-    val selectedEngine: SpeechEngineType? = null,
-    val engineOptions: List<VideoEngineOptionUi> = emptyList(),
+    val requiredPacks: List<RequiredPackUi> = emptyList(),
     val isLoadingVideo: Boolean = false,
     val videoErrorMessage: String? = null,
+    val setupErrorMessage: String? = null,
     val warmNotice: String? = null,
+    val lowRamNotice: String? = null,
+    val phoneVoiceNotice: String? = null,
     val isProcessing: Boolean = false,
+    val cancelling: Boolean = false,
     val progressPercent: Int = 0,
+    val stages: List<VideoStageUi> = emptyList(),
     val processingErrorMessage: String? = null,
     val document: CaptionDocument? = null,
+    val export: VideoExportState = VideoExportState(),
 ) {
-    val selectedOption: VideoEngineOptionUi?
-        get() = engineOptions.firstOrNull { it.selected }
-
-    val isSelectedEngineReady: Boolean
-        get() {
-            val option = selectedOption ?: return false
-            if (!option.selectable) return false
-            return if (option.modelSpec == null) {
-                true
-            } else {
-                option.modelStatus == ModelStatus.Installed
-            }
-        }
+    val arePacksReady: Boolean
+        get() = requiredPacks.isNotEmpty() && requiredPacks.all { it.isReady }
 
     val canGenerate: Boolean
         get() = selectedVideo?.hasAudio == true &&
             !isLoadingVideo &&
             !isProcessing &&
-            isSelectedEngineReady
+            arePacksReady
 }

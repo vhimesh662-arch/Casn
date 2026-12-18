@@ -171,6 +171,14 @@ class LiveCaptionService : Service() {
             override fun onError(message: String) {
                 fail(message)
             }
+
+            override fun onSkipped(message: String) {
+                fail(
+                    message.ifBlank {
+                        "This caption option couldn't be used on this phone. Try another one."
+                    },
+                )
+            }
         }
 
         val client = SpeechEngineClient.getInstance(applicationContext)
