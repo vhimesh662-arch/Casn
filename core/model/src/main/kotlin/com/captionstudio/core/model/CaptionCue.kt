@@ -8,6 +8,7 @@ data class CaptionCue(
     val startMs: Long,
     val endMs: Long,
     val text: String,
+    val uncertain: Boolean = false,
 )
 
 /**
