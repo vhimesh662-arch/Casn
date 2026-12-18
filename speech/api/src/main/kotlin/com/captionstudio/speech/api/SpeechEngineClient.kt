@@ -186,19 +186,19 @@ class SpeechEngineClient private constructor(context: Context) {
         }
     }
 
-    private fun feed(session: SpeechSession, pcm: ByteArray) {
+    internal fun feed(session: SpeechSession, pcm: ByteArray) {
         if (activeSession !== session) return
         sendToHost(SpeechProtocol.MSG_FEED_AUDIO, session) {
             putByteArray(SpeechProtocol.KEY_AUDIO, pcm)
         }
     }
 
-    private fun finish(session: SpeechSession) {
+    internal fun finish(session: SpeechSession) {
         if (activeSession !== session) return
         sendToHost(SpeechProtocol.MSG_END_SESSION, session)
     }
 
-    private fun cancel(session: SpeechSession) {
+    internal fun cancel(session: SpeechSession) {
         mainHandler.post {
             if (activeSession === session) {
                 activeSession = null
