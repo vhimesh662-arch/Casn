@@ -56,6 +56,7 @@ import com.captionstudio.core.designsystem.theme.StudioTheme
 fun HomeScreen(
     onOpenVideoCaptions: () -> Unit,
     onOpenLiveCaptions: () -> Unit,
+    onOpenLanguagePacks: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     StudioBackground(modifier = modifier) {
@@ -118,6 +119,15 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    }
+                }
+                item(key = "language_packs") {
+                    Column(verticalArrangement = Arrangement.spacedBy(StudioSpacing.md)) {
+                        SectionHeader(
+                            title = "Offline language packs",
+                            subtitle = "Download once, then caption without internet.",
+                        )
+                        LanguagePacksFeatureCard(onClick = onOpenLanguagePacks)
                     }
                 }
                 item(key = "privacy") {
@@ -324,6 +334,23 @@ private fun LiveFeatureCard(
 }
 
 @Composable
+private fun LanguagePacksFeatureCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    FeatureCard(
+        title = "Language packs",
+        description = "See which offline pack is best for your phone, download it once, and manage storage.",
+        actionLabel = "Manage packs",
+        icon = CaptionIcons.Download,
+        accentColor = MaterialTheme.colorScheme.primary,
+        accentSoftColor = MaterialTheme.colorScheme.primaryContainer,
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun FeatureCard(
     title: String,
     description: String,
@@ -518,6 +545,7 @@ private fun HomeScreenPreview() {
         HomeScreen(
             onOpenVideoCaptions = {},
             onOpenLiveCaptions = {},
+            onOpenLanguagePacks = {},
         )
     }
 }
@@ -529,6 +557,7 @@ private fun HomeScreenDarkPreview() {
         HomeScreen(
             onOpenVideoCaptions = {},
             onOpenLiveCaptions = {},
+            onOpenLanguagePacks = {},
         )
     }
 }

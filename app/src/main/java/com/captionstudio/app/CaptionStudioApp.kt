@@ -15,6 +15,7 @@ import androidx.navigation.compose.rememberNavController
 import com.captionstudio.app.navigation.AppDestination
 import com.captionstudio.feature.home.HomeScreen
 import com.captionstudio.feature.live.LiveCaptionsScreen
+import com.captionstudio.feature.models.LanguagePacksScreen
 import com.captionstudio.feature.video.VideoCaptionsScreen
 
 @Composable
@@ -55,6 +56,9 @@ fun CaptionStudioApp(
                 onOpenLiveCaptions = {
                     navController.navigate(AppDestination.LiveCaptions.route)
                 },
+                onOpenLanguagePacks = {
+                    navController.navigate(AppDestination.LanguagePacks.route)
+                },
             )
         }
         composable(route = AppDestination.VideoCaptions.route) {
@@ -64,6 +68,11 @@ fun CaptionStudioApp(
         }
         composable(route = AppDestination.LiveCaptions.route) {
             LiveCaptionsScreen(
+                onNavigateBack = { navController.popBackStack() },
+            )
+        }
+        composable(route = AppDestination.LanguagePacks.route) {
+            LanguagePacksScreen(
                 onNavigateBack = { navController.popBackStack() },
             )
         }

@@ -8,4 +8,5 @@ sealed class AppDestination(val route: String) {
     data object Home : AppDestination("home")
     data object VideoCaptions : AppDestination("video_captions")
     data object LiveCaptions : AppDestination("live_captions")
+    data object LanguagePacks : AppDestination("language_packs")
 }

@@ -58,6 +58,8 @@ dependencies {
     implementation(project(":feature:home"))
     implementation(project(":feature:video"))
     implementation(project(":feature:live"))
+    implementation(project(":feature:models"))
+    implementation(project(":data:models"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
