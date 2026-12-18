@@ -5,6 +5,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToLong
 
 /**
  * Compares raw results from several speech engines and fuses them into one
@@ -671,8 +672,8 @@ object TranscriptFusion {
             )
         val suffix = suffixScores.firstOrNull()?.first.orEmpty()
 
-        val start = weightedTime(best.group) { it.token.startMs }.toLong()
-        val end = weightedTime(best.group) { it.token.endMs }.toLong()
+        val start = weightedTime(best.group) { it.token.startMs }.roundToLong()
+        val end = weightedTime(best.group) { it.token.endMs }.roundToLong()
         val sourceWeights = best.group.sumOf { engineWeight(it.engine) }
         val coverage = if (totalActiveWeight > 0.0) {
             (sourceWeights / totalActiveWeight).coerceIn(0.0, 1.0)
