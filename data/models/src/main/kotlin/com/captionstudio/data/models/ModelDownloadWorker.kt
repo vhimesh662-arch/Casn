@@ -110,7 +110,7 @@ class ModelDownloadWorker(
         spec: SpeechModelSpec,
         part: File,
         onProgress: suspend (Int) -> Unit,
-    ) = withContext(Dispatchers.IO) {
+    ): Unit = withContext<Unit>(Dispatchers.IO) {
         if (part.exists() && part.length() > spec.sizeBytes) {
             part.delete()
         }
@@ -138,7 +138,7 @@ class ModelDownloadWorker(
                 if (code == 416) {
                     part.delete()
                     if (++restarted > 2) throw IOException("Server rejected resume range")
-                    return@withContext downloadResumable(spec, part, onProgress)
+                    continue
                 }
                 if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
                     throw IOException("Unexpected HTTP $code")
