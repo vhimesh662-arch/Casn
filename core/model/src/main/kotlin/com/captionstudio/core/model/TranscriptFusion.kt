@@ -26,7 +26,7 @@ object TranscriptFusion {
     ): FusionResult {
         val tokenized = transcripts
             .distinctBy { it.engine }
-            .map { it to tokenize(it) }
+            .map { it to tokenize(it).filter { token -> scriptMatches(token, language) } }
         val active = tokenized.filter { it.second.isNotEmpty() }
         val diagnosticsBase = FusionDiagnostics(
             inputEngines = transcripts.map { it.engine }.distinct(),
@@ -313,6 +313,28 @@ object TranscriptFusion {
             val start = max(0L, token.startMs)
             val end = max(token.endMs, start + 60L)
             token.copy(startMs = start, endMs = end)
+        }
+    }
+
+    /**
+     * Keeps only words written in the chosen language's script. Phone Voice
+     * and some recognizers return romanized Hindi (Hinglish) or English even
+     * when Hindi captions were requested; mixing those with Devanagari words
+     * produced confusing captions, so such words are dropped before voting.
+     * Numbers and symbols are shared by every language and always kept.
+     */
+    private fun scriptMatches(token: EngineToken, language: CaptionLanguage): Boolean {
+        val letters = token.core.filter { it.isLetter() }
+        if (letters.isEmpty()) return true
+        return when (language) {
+            CaptionLanguage.HINDI ->
+                letters.any { it.code in DEVANAGARI_START..DEVANAGARI_END }
+            CaptionLanguage.ENGLISH ->
+                letters.any { letter ->
+                    val code = letter.code
+                    (code in LATIN_BASIC_START..LATIN_BASIC_END) ||
+                        (code in LATIN_EXTENDED_START..LATIN_EXTENDED_END)
+                }
         }
     }
 
@@ -872,4 +894,10 @@ object TranscriptFusion {
     private const val DELETION_COST = 1.0
     private const val INSERTION_COST = 1.0
     private const val ALIGNMENT_DP_THRESHOLD = 4096
+    private const val DEVANAGARI_START = 0x0900
+    private const val DEVANAGARI_END = 0x097F
+    private const val LATIN_BASIC_START = 0x41
+    private const val LATIN_BASIC_END = 0x7A
+    private const val LATIN_EXTENDED_START = 0x00C0
+    private const val LATIN_EXTENDED_END = 0x024F
 }

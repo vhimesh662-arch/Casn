@@ -521,7 +521,8 @@ class VideoCaptionService : Service() {
             }
             if (cues.isEmpty()) {
                 val message =
-                    "No speech was clear enough to caption. Try a clearer video or another language."
+                    "No speech in ${language.displayName} was clear enough to caption. " +
+                        "Try a clearer video or another language."
                 updateStage(VideoStageId.FINAL_CAPTIONS, VideoStageStatus.FAILED, 100, message)
                 publishFailure(message, transcripts.toList(), fusion)
                 return

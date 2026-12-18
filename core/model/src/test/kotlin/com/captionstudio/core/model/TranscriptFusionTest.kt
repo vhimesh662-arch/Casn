@@ -202,6 +202,49 @@ class TranscriptFusionTest {
     }
 
     @Test
+    fun wrongScriptWordsAreDroppedForChosenLanguage() {
+        val hindiResult = TranscriptFusion.fuse(
+            transcripts = listOf(
+                EngineTranscript(
+                    engine = SpeechEngineType.ANDROID_SPEECH,
+                    words = listOf(
+                        RecognizedWord("hello", 0, 300, 0.8f),
+                        RecognizedWord("namaste", 350, 700, 0.8f),
+                    ),
+                ),
+                EngineTranscript(
+                    engine = SpeechEngineType.VOSK,
+                    words = listOf(
+                        RecognizedWord("नमस्ते", 0, 400, 0.9f),
+                        RecognizedWord("दोस्तों", 450, 900, 0.85f),
+                    ),
+                ),
+            ),
+            language = CaptionLanguage.HINDI,
+        )
+        val hindiJoined = hindiResult.words.joinToString(" ") { it.text }
+        assertFalse(hindiJoined.contains("hello"))
+        assertFalse(hindiJoined.contains("namaste"))
+        assertTrue(hindiJoined.contains("नमस्ते"))
+
+        val englishResult = TranscriptFusion.fuse(
+            transcripts = listOf(
+                EngineTranscript(
+                    engine = SpeechEngineType.VOSK,
+                    words = listOf(
+                        RecognizedWord("नमस्ते", 0, 400, 0.9f),
+                        RecognizedWord("hello", 450, 700, 0.85f),
+                    ),
+                ),
+            ),
+            language = CaptionLanguage.ENGLISH,
+        )
+        val englishJoined = englishResult.words.joinToString(" ") { it.text }
+        assertFalse(englishJoined.contains("नमस्ते"))
+        assertTrue(englishJoined.contains("hello"))
+    }
+
+    @Test
     fun emptyInputsReturnEmptyResult() {
         val result = TranscriptFusion.fuse(emptyList(), CaptionLanguage.ENGLISH)
         assertTrue(result.words.isEmpty())
