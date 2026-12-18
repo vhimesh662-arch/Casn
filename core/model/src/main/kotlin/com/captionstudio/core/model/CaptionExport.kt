@@ -69,8 +69,10 @@ fun buildCuesFromWords(words: List<RecognizedWord>): List<CaptionCue> {
         if (current.isNotEmpty()) {
             val gap = word.startMs - current.last().endMs
             val currentChars = current.sumOf { it.word.length } + current.size - 1
-            val endsSentence = current.last().word.lastOrNull() in charArrayOf('.', '!', '?', '।')
-            val punctuationBreak = word.word.firstOrNull() in charArrayOf('.', ',', '!', '?', '।')
+            val endsSentence = current.last().word.lastOrNull()
+                ?.let { it in charArrayOf('.', '!', '?', '।') } == true
+            val punctuationBreak = word.word.firstOrNull()
+                ?.let { it in charArrayOf('.', ',', '!', '?', '।') } == true
             if (gap > 900L ||
                 endsSentence ||
                 current.size >= 7 ||
