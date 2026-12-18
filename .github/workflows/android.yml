@@ -41,7 +41,7 @@ jobs:
           mv speech/host/src/main/cpp/whisper.cpp-1.9.6 speech/host/src/main/cpp/whisper.cpp
 
       - name: Run unit tests
-        run: bash gradlew :core:model:test --stacktrace
+        run: bash gradlew :core:model:test :data:models:testDebugUnitTest --stacktrace
 
       - name: Build debug APK
         run: bash gradlew :app:assembleDebug --stacktrace

@@ -158,9 +158,9 @@ internal suspend fun decodeVideoAudioToPcm(
                             outputDone = true
                         }
                         if (durationUs > 0L && bufferInfo.presentationTimeUs > 0L) {
-                            val percent = ((bufferInfo.presentationTimeUs * 100L) / durationUs)
+                            val percent = ((bufferInfo.presentationTimeUs * 85L) / durationUs)
                                 .toInt()
-                                .coerceIn(0, 99)
+                                .coerceIn(0, 85)
                             val now = System.currentTimeMillis()
                             if (percent != lastProgress &&
                                 (percent >= lastProgress + 1 || now - lastProgressAt > 350L)
@@ -204,7 +204,7 @@ internal suspend fun decodeVideoAudioToPcm(
                     }
                 }
             }
-            onProgress(99)
+            onProgress(85)
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }

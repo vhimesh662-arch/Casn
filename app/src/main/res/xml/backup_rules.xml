@@ -2,4 +2,5 @@
 <full-backup-content>
     <!-- Speech models are large and device-specific; they are re-downloaded and re-verified instead of backed up. -->
     <exclude domain="file" path="models/" />
+    <exclude domain="file" path="model-downloads/" />
 </full-backup-content>

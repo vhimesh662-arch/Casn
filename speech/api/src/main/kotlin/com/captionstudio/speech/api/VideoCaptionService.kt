@@ -61,14 +61,18 @@ class VideoCaptionService : Service() {
                 val language = CaptionLanguage.fromCode(intent.getStringExtra(EXTRA_LANGUAGE))
                 val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH)
 
-                promoteToForeground(
-                    SpeechNotifications.videoNotification(
-                        context = this,
-                        title = "$name · Making captions",
-                        status = "Preparing…",
-                        progressPercent = 0,
-                    ),
-                )
+                if (!promoteToForeground(
+                        SpeechNotifications.videoNotification(
+                            context = this,
+                            title = "$name · Making captions",
+                            status = "Preparing…",
+                            progressPercent = 0,
+                        ),
+                    )
+                ) {
+                    fail("Couldn't start making captions. Please try again.")
+                    return START_NOT_STICKY
+                }
 
                 if (processingJob?.isActive == true || session != null) {
                     return START_NOT_STICKY
@@ -101,15 +105,20 @@ class VideoCaptionService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun promoteToForeground(notification: android.app.Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun promoteToForeground(notification: android.app.Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -170,7 +179,7 @@ class VideoCaptionService : Service() {
                 onProgress = { percent -> updateProgress(percent) },
             )
             if (!stopping) {
-                updateProgress(99)
+                updateProgress(85)
                 newSession.finish()
             }
         } catch (cancelled: CancellationException) {

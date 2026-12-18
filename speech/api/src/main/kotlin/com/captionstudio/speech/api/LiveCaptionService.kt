@@ -1,6 +1,7 @@
 package com.captionstudio.speech.api
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
@@ -59,11 +60,6 @@ class LiveCaptionService : Service() {
                 val language = CaptionLanguage.fromCode(intent.getStringExtra(EXTRA_LANGUAGE))
                 val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH)
 
-                promoteToForeground(SpeechNotifications.liveNotification(this, "Starting…"))
-
-                if (session != null || startJob?.isActive == true) {
-                    return START_NOT_STICKY
-                }
                 if (engine == null || language == null) {
                     fail("Couldn't start live captions. Please try again.")
                     return START_NOT_STICKY
@@ -72,6 +68,17 @@ class LiveCaptionService : Service() {
                     PackageManager.PERMISSION_GRANTED
                 ) {
                     fail("Microphone permission is needed for live captions.")
+                    return START_NOT_STICKY
+                }
+                if (!promoteToForeground(
+                        SpeechNotifications.liveNotification(this, "Starting…"),
+                    )
+                ) {
+                    fail("Live captions couldn't start on this phone. Please try again.")
+                    return START_NOT_STICKY
+                }
+
+                if (session != null || startJob?.isActive == true) {
                     return START_NOT_STICKY
                 }
 
@@ -93,15 +100,20 @@ class LiveCaptionService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun promoteToForeground(notification: android.app.Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun promoteToForeground(notification: Notification): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 

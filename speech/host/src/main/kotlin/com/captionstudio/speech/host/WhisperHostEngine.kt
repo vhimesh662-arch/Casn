@@ -200,10 +200,13 @@ internal class WhisperHostEngine(
             if (pointer == 0L) throw IllegalStateException("Engine was released")
             FileInputStream(file).use { input ->
                 val buffer = ByteArray(FILE_CHUNK_BYTES)
+                val totalBytes = file.length().coerceAtLeast(1L)
+                var processedBytes = 0L
                 var offsetMs = 0L
                 while (!cancelled) {
                     val read = readChunk(input, buffer)
                     if (read <= 0) break
+                    processedBytes += read.toLong()
                     val bytes = if (read == buffer.size) buffer else buffer.copyOf(read)
                     val durationMs = durationMs(bytes)
                     if (durationMs >= 200L && !isSilent(bytes)) {
@@ -224,6 +227,14 @@ internal class WhisperHostEngine(
                         }
                     }
                     offsetMs += durationMs
+                    if (!cancelled) {
+                        val percent = 85 + (
+                            (processedBytes * 14L) / totalBytes
+                            ).toInt().coerceIn(0, 14)
+                        hostHandler.post {
+                            if (!cancelled) callbacks.onProgress(percent)
+                        }
+                    }
                 }
             }
         } catch (_: Throwable) {

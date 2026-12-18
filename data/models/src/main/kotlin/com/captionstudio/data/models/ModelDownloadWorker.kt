@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
@@ -304,7 +305,16 @@ class ModelDownloadWorker(
         } else {
             builder.setProgress(0, 0, true)
         }
-        return ForegroundInfo(notificationIdFor(spec.id), builder.build())
+        val serviceType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        return ForegroundInfo(
+            notificationIdFor(spec.id),
+            builder.build(),
+            serviceType,
+        )
     }
 
     private fun progressData(phase: DownloadPhase, percent: Int?): Data = workDataOf(
