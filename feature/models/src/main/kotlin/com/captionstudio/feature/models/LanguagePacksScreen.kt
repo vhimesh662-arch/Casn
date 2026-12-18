@@ -320,9 +320,10 @@ private fun DownloadProgress(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(StudioSpacing.xs))
-        if (status.phase == DownloadPhase.DOWNLOADING && status.percent != null) {
+        val percent = status.percent
+        if (status.phase == DownloadPhase.DOWNLOADING && percent != null) {
             LinearProgressIndicator(
-                progress = { status.percent / 100f },
+                progress = { percent / 100f },
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(50)),

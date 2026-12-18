@@ -44,8 +44,11 @@ object EngineAdvisor {
         val recommended = recommend(profile, isLive, builtInVoiceAvailable, language, states)
         return SpeechEngineType.entries.map { engine ->
             val spec = SpeechModelCatalog.modelFor(engine, language)
-            val selectable = engine != SpeechEngineType.ANDROID_SPEECH ||
-                (isLive && builtInVoiceAvailable)
+            val selectable = when (engine) {
+                SpeechEngineType.WHISPER -> !profile.isOverheating
+                SpeechEngineType.ANDROID_SPEECH -> isLive && builtInVoiceAvailable
+                SpeechEngineType.VOSK -> true
+            }
             val warning = when {
                 engine == SpeechEngineType.ANDROID_SPEECH && !isLive ->
                     "Only for live captions"

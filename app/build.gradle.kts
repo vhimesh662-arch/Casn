@@ -16,6 +16,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {
@@ -60,6 +63,8 @@ dependencies {
     implementation(project(":feature:live"))
     implementation(project(":feature:models"))
     implementation(project(":data:models"))
+    implementation(project(":speech:api"))
+    implementation(project(":speech:host"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
