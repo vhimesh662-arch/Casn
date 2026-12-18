@@ -128,6 +128,8 @@ internal class AndroidSpeechHostEngine(
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
 
+        override fun onEvent(eventType: Int, params: Bundle?) {}
+
         override fun onPartialResults(partialResults: Bundle?) {
             val text = firstResult(partialResults)
             if (text.isNotEmpty()) {
