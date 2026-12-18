@@ -241,7 +241,7 @@ internal class CaptionBitmapOverlay(
         if (all.size <= maxLines) return all
         val kept = all.take(maxLines - 1).toMutableList()
         val remainder = all.drop(maxLines - 1).joinToString(" ")
-        val paintForEllipsis = TextPaint(paint).apply { textSize = textSize }
+        val paintForEllipsis = TextPaint(paint).apply { this.textSize = textSize }
         val ellipsized = TextUtils.ellipsize(
             remainder,
             paintForEllipsis,
