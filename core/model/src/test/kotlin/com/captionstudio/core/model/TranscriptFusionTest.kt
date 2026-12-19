@@ -222,7 +222,7 @@ class TranscriptFusionTest {
             ),
             language = CaptionLanguage.HINDI,
         )
-        val hindiJoined = hindiResult.words.joinToString(" ") { it.text }
+        val hindiJoined = hindiResult.words.joinToString(" ") { it.text }.lowercase()
         assertFalse(hindiJoined.contains("hello"))
         assertFalse(hindiJoined.contains("namaste"))
         assertTrue(hindiJoined.contains("नमस्ते"))
@@ -239,7 +239,7 @@ class TranscriptFusionTest {
             ),
             language = CaptionLanguage.ENGLISH,
         )
-        val englishJoined = englishResult.words.joinToString(" ") { it.text }
+        val englishJoined = englishResult.words.joinToString(" ") { it.text }.lowercase()
         assertFalse(englishJoined.contains("नमस्ते"))
         assertTrue(englishJoined.contains("hello"))
     }
